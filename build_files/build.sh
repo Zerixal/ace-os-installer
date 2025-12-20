@@ -2,23 +2,58 @@
 
 set -ouex pipefail
 
-### Install packages
+mkdir -p /usr/libexec/
+cat << 'EOF' > /usr/libexec/install-zena.sh
+#!/bin/bash
+set -euxo pipefail
+echo "Importing OCI image into local container storage..."
+skopeo copy \
+    --preserve-digests \
+    "oci:/etc/zena:stable" \
+    "containers-storage:ghcr.io/zerixal/zena:stable"
+echo "Installing Zena Arch please wait..."
+/usr/bin/bootc switch --transport containers-storage "ghcr.io/zerixal/zena:stable"
+echo "Cleaning up local image..."
+podman image rm "ghcr.io/zerixal/zena:stable"
+echo "Rebooting"
+reboot
+EOF
+chmod +x /usr/libexec/install-zena.sh
 
-# Packages can be installed from any enabled yum repo on the image.
-# RPMfusion repos are available by default in ublue main images
-# List of rpmfusion packages can be found here:
-# https://mirrors.rpmfusion.org/mirrorlist?path=free/fedora/updates/39/x86_64/repoview/index.html&protocol=https&redirect=1
+cat << 'EOF' > /etc/systemd/system/install-zena.service
+[Unit]
+Description=Zena installer
+Requires=local-fs.target
+RequiresMountsFor=/etc/zena
+Before=getty@tty1.service
+After=local-fs.target sysinit.target
 
-# this installs a package from fedora repos
-dnf5 install -y tmux 
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/install-zena.sh
+StandardOutput=journal+console
+StandardError=journal+console
+TTYPath=/dev/console
+TTYReset=yes
+RemainAfterExit=yes
 
-# Use a COPR Example:
-#
-# dnf5 -y copr enable ublue-os/staging
-# dnf5 -y install package
-# Disable COPRs so they don't end up enabled on the final image:
-# dnf5 -y copr disable ublue-os/staging
+[Install]
+WantedBy=multi-user.target
+EOF
 
-#### Example for enabling a System Unit File
+cat << 'EOF' > /usr/lib/systemd/system-preset/02-install-zena.preset
+enable install-zena.service
+EOF
 
-systemctl enable podman.socket
+if ! rpm -q dnf5 >/dev/null; then
+    rpm-ostree install dnf5 dnf5-plugins
+fi
+
+rm -f /root && mkdir -p /root
+dnf5 -y install @core @container-management @hardware-support @base-graphical
+systemctl enable install-zena.service
+systemctl mask systemd-remount-fs
+systemctl set-default graphical.target
+
+sed -i -e 's/^SELINUX=.*/SELINUX=disabled/' /etc/selinux/config
+sed -i -e 's|^PRETTY_NAME=.*|PRETTY_NAME="Zena Arch Installer"|' /usr/lib/os-release
